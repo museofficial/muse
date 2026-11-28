@@ -170,6 +170,39 @@ beforeEach(() => {
 });
 
 describe('AddQueryToQueue skip semantics', () => {
+  it('acknowledges the command before waiting for guild settings', async () => {
+    const settings = makePromiseBarrier();
+    dependencyMocks.getGuildSettings.mockImplementationOnce(async () => {
+      await settings.wait();
+      return {playlistLimit: 50};
+    });
+    const player = makePausedPlayer(makeQueuedSong('Existing song'));
+    const {service} = makeService({player});
+    const interaction = makeInteraction();
+
+    const pending = addToQueue(service, interaction);
+    await settings.entered;
+
+    expect(interaction.deferReply).toHaveBeenCalledWith({ephemeral: false});
+    expect(player.getCurrent()?.title).toBe('Existing song');
+    expect(player.getQueue()).toEqual([]);
+    settings.release();
+    await pending;
+  });
+
+  it('does not load settings or enqueue songs when acknowledging fails', async () => {
+    const player = makePausedPlayer(makeQueuedSong('Existing song'));
+    const {service} = makeService({player});
+    const interaction = makeInteraction();
+    interaction.deferReply.mockRejectedValueOnce(new Error('Unknown interaction'));
+
+    await expect(addToQueue(service, interaction)).rejects.toThrow('Unknown interaction');
+
+    expect(dependencyMocks.getGuildSettings).not.toHaveBeenCalled();
+    expect(player.getCurrent()?.title).toBe('Existing song');
+    expect(player.getQueue()).toEqual([]);
+  });
+
   it.each([false, true])('publishes attributed confirmations with legacy hidden setting=%s', async queueAddResponseEphemeral => {
     dependencyMocks.getGuildSettings.mockResolvedValue({playlistLimit: 50, queueAddResponseEphemeral});
     const player = makePausedPlayer(makeQueuedSong('Existing song'));

@@ -156,7 +156,7 @@ export default class {
 
   private async httpLiveStream(url: string): Promise<SongMetadata> {
     return new Promise((resolve, reject) => {
-      ffmpeg(url).ffprobe((err, _) => {
+      ffmpeg(url).ffprobe(['-v', 'error'], (err, _) => {
         if (err) {
           reject(err);
           return;

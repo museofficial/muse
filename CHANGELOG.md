@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.1] - 2026-11-28
+
+- Acknowledge queue requests before loading server settings, and bound autocomplete lookups so slow providers do not leave Discord interactions unanswered.
+- Release temporary audio buffers after their readers close, and keep intentional playback cancellation from interrupting independent cache writes.
+- Clear stalled voice connections after a reconnect timeout so the next `/play` can join again. Report the connection state instead of a generic aborted-operation error.
+- Distinguish autocomplete failures from command failures in logs, and keep FFprobe errors focused on the media failure instead of its build banner.
+
 ## [2.12.0] - 2026-10-30
 
 - Keep one shared player card per listening session, with the classic artwork, requester, source, progress bar, and upcoming songs. Move the card and its controls to the latest queue receipt in the session's text channel; older receipts keep their confirmation text.
@@ -446,6 +453,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial release
 
 [unreleased]: https://github.com/museofficial/muse/compare/v2.12.0...HEAD
+[2.12.1]: https://github.com/museofficial/muse/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/museofficial/muse/compare/v2.11.8...v2.12.0
 [2.11.8]: https://github.com/museofficial/muse/compare/v2.11.7...v2.11.8
 [2.11.7]: https://github.com/museofficial/muse/compare/v2.11.6...v2.11.7

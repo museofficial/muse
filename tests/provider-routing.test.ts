@@ -9,7 +9,7 @@ const dependencyMocks = vi.hoisted(() => ({
 
 vi.mock('fluent-ffmpeg', () => ({
   default: vi.fn((url: string) => ({
-    ffprobe: (callback: (error: Error | null, data?: unknown) => void) => dependencyMocks.ffprobe(url, callback),
+    ffprobe: (options: string[], callback: (error: Error | null, data?: unknown) => void) => dependencyMocks.ffprobe(url, options, callback),
   })),
 }));
 
@@ -64,7 +64,7 @@ const makeGetSongsHarness = () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  dependencyMocks.ffprobe.mockImplementation((_url, callback) => callback(null, {}));
+  dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(null, {}));
   dependencyMocks.shuffle.mockImplementation((tracks: unknown[]) => tracks);
 });
 
@@ -203,7 +203,7 @@ describe('GetSongs provider routing', () => {
       isLive: true,
     })]);
     expect(extraMessage).toBe('');
-    expect(dependencyMocks.ffprobe).toHaveBeenCalledWith(url, expect.any(Function));
+    expect(dependencyMocks.ffprobe).toHaveBeenCalledWith(url, ['-v', 'error'], expect.any(Function));
     expect(youtubeAPI.search).not.toHaveBeenCalled();
   });
 
@@ -235,7 +235,7 @@ describe('GetSongs provider routing', () => {
   ])('propagates an ffprobe rejection for %s without searching the literal URL', async url => {
     const {getSongs, youtubeAPI} = makeGetSongsHarness();
     const error = new Error('ffprobe failed');
-    dependencyMocks.ffprobe.mockImplementation((_url, callback) => callback(error));
+    dependencyMocks.ffprobe.mockImplementation((_url, _options, callback) => callback(error));
     youtubeAPI.search.mockResolvedValue([makeSong('Wrong fallback')]);
 
     await expect(getSongs.getSongs(url, 20, false)).rejects.toBe(error);

@@ -132,11 +132,13 @@ export default class {
       } catch (error: unknown) {
         const sanitizedError = sanitizeErrorForLog(error);
         debug(sanitizedError);
-        const interactionName = interaction.isCommand() || interaction.isAutocomplete()
-          ? `/${interaction.commandName}`
-          : interaction.isButton()
-            ? `button:${interaction.customId}`
-            : interaction.type.toString();
+        const interactionName = interaction.isAutocomplete()
+          ? `autocomplete:/${interaction.commandName}`
+          : interaction.isCommand()
+            ? `/${interaction.commandName}`
+            : interaction.isButton()
+              ? `button:${interaction.customId}`
+              : interaction.type.toString();
         console.error(`Discord interaction failed (${interactionName}, guild=${interaction.guildId ?? 'dm'}, channel=${interaction.channelId ?? 'unknown'}, user=${interaction.user.id}): ${sanitizedError}`);
         const userSafeError = new Error(sanitizeErrorDetail(error));
 
@@ -146,6 +148,8 @@ export default class {
             await interaction.editReply(errorMsg(userSafeError));
           } else if (interaction.isCommand() || interaction.isButton()) {
             await interaction.reply({content: errorMsg(userSafeError), ephemeral: true});
+          } else if (interaction.isAutocomplete() && !interaction.responded) {
+            await interaction.respond([]);
           }
         } catch {}
       }

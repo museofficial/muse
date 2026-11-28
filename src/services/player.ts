@@ -138,6 +138,8 @@ export default class {
   private nowPlayingQueueEntryVersion: number | null = null;
   private readonly playbackAttempts: PlaybackAttemptTracker<QueuedSong, VoiceConnection>;
   private readonly programmaticallyStoppedAudioPlayers = new WeakSet<AudioPlayer>();
+  private readonly audioResourceInputs = new WeakMap<AudioResource, Readable>();
+  private readonly retiredPlaybackStreams = new WeakSet<Readable>();
   private playPositionInterval: NodeJS.Timeout | undefined;
   private playingMessage?: PlayingMessageState;
   private secondsSincePlayingMessageUpdate = 0;
@@ -214,7 +216,7 @@ export default class {
     this.prefetchedMedia = {song, fetchedAt: Date.now(), mediaSource};
   }
 
-  async ensureVoiceConnectionReady(): Promise<VoiceConnection> {
+  async ensureVoiceConnectionReady({disconnectOnTimeout = false}: {disconnectOnTimeout?: boolean} = {}): Promise<VoiceConnection> {
     // An initial join may replace a timed-out connection before it succeeds.
     if (this.pendingConnection) {
       await this.pendingConnection.promise;
@@ -225,7 +227,7 @@ export default class {
       throw new Error('Not connected to a voice channel.');
     }
 
-    await this.waitForVoiceConnectionReady(voiceConnection);
+    await this.waitForVoiceConnectionReady(voiceConnection, disconnectOnTimeout);
     if (this.voiceConnection !== voiceConnection) {
       throw new Error('Voice connection changed while waiting for it to become ready.');
     }
@@ -1314,8 +1316,25 @@ export default class {
     });
   }
 
-  private async waitForVoiceConnectionReady(voiceConnection: VoiceConnection): Promise<void> {
-    await entersState(voiceConnection, VoiceConnectionStatus.Ready, 60_000);
+  private async waitForVoiceConnectionReady(voiceConnection: VoiceConnection, disconnectOnTimeout: boolean): Promise<void> {
+    const attempt = this.playbackAttempts.latest();
+    try {
+      await entersState(voiceConnection, VoiceConnectionStatus.Ready, 60_000);
+    } catch (error: unknown) {
+      const {status} = voiceConnection.state;
+      const diagnostics = `last state: ${status}, rejoin attempts: ${voiceConnection.rejoinAttempts}`;
+      // Queue requests can retire a stalled connection before mutating the queue.
+      // Navigation must retain ownership until forward/back can restore its entry.
+      // A shared socket error can reject several waiters before navigation rolls back.
+      const timedOut = error instanceof Error && error.name === 'AbortError'
+        && (error as NodeJS.ErrnoException).code === 'ABORT_ERR';
+      if (timedOut && disconnectOnTimeout && this.playbackAttempts.isLatest(attempt)
+        && this.voiceConnection === voiceConnection && status !== VoiceConnectionStatus.Ready) {
+        this.disconnect();
+      }
+
+      throw new Error(`Voice connection could not become ready (${diagnostics}). Please try /play again.`);
+    }
   }
 
   private async advancePastUnplayableTrack(): Promise<void> {
@@ -1612,6 +1631,9 @@ export default class {
       const onFfmpegEnd = () => {
         ffmpegEnded = true;
         finalizeCacheWriteIfComplete();
+        // FFmpeg stdout EOF can precede its exit. Releasing sooner would close
+        // its output stream and make fluent-ffmpeg cancel a valid cache write.
+        capacitor.release();
         if (startupProbeStream.readableEnded) {
           onEndBeforePlayablePacket();
         }
@@ -1630,6 +1652,10 @@ export default class {
       const onCacheWriteError = (error: unknown) => {
         console.warn(`Disabling cache write for guild ${this.guildId}: ${sanitizeFfmpegError(error)}`);
         destroyCacheWrite();
+        if (hasReturnedStreamClosed) {
+          capacitor.release();
+          stream.kill('SIGKILL');
+        }
       };
 
       const stream = ffmpeg(options.url)
@@ -1640,19 +1666,20 @@ export default class {
         .on('error', error => {
           destroyCacheWrite();
 
-          if (hasReturnedStreamClosed) {
-            return;
-          }
-
           if (!startupSettled) {
             rejectStartup(getFfmpegStartupError(error));
             return;
           }
 
-          console.error(`FFmpeg stream failed after playback began for guild ${this.guildId}: ${sanitizeFfmpegError(error)}`);
-          if (!capacitor.writableEnded) {
+          if (!hasReturnedStreamClosed) {
+            console.error(`FFmpeg stream failed after playback began for guild ${this.guildId}: ${sanitizeFfmpegError(error)}`);
+          }
+
+          if (!capacitor.writableEnded && !capacitor.destroyed) {
             capacitor.end();
           }
+
+          capacitor.release();
         })
         .on('start', () => {
           if (startupTimedOut) {
@@ -1666,7 +1693,16 @@ export default class {
 
       capacitor.on('error', onBufferError);
       startupProbeStream.on('error', onBufferError);
-      returnedStream.on('error', onBufferError);
+      returnedStream.on('error', error => {
+        // Discord destroys its pipeline on Stop/skip/seek, propagating a
+        // premature-close error upstream. The cache reader can still finish.
+        if (this.retiredPlaybackStreams.has(returnedStream)
+          && (error as NodeJS.ErrnoException).code === 'ERR_STREAM_PREMATURE_CLOSE') {
+          return;
+        }
+
+        onBufferError(error);
+      });
       opusProbe.on('error', onBufferError);
       cacheReadStream?.on('error', onCacheWriteError);
       cacheReadStream?.once('end', () => {
@@ -1688,20 +1724,22 @@ export default class {
       stream.pipe(capacitor);
 
       returnedStream.on('close', () => {
-        if (!options.cache) {
+        hasReturnedStreamClosed = true;
+        if ((!options.cache && !returnedStream.readableEnded) || cacheWriteAborted) {
+          capacitor.release();
           stream.kill('SIGKILL');
         }
-
-        hasReturnedStreamClosed = true;
       });
     });
   }
 
   private createAudioStream(stream: Readable) {
-    return createAudioResource(stream, {
+    const resource = createAudioResource(stream, {
       inputType: StreamType.WebmOpus,
       inlineVolume: true,
     });
+    this.audioResourceInputs.set(resource, stream);
+    return resource;
   }
 
   private playAudioPlayerResource(resource: AudioResource) {
@@ -1723,10 +1761,16 @@ export default class {
     }
 
     this.programmaticallyStoppedAudioPlayers.add(this.audioPlayer);
+    const input = this.audioResource && this.audioResourceInputs.get(this.audioResource);
+    if (input) {
+      this.retiredPlaybackStreams.add(input);
+    }
+
     this.audioPlayer.stop(force);
   }
 
   private destroyStaleStream(stream: Readable): void {
+    this.retiredPlaybackStreams.add(stream);
     if (!stream.destroyed) {
       stream.destroy();
     }

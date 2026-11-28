@@ -66,11 +66,10 @@ export default class AddQueryToQueue {
 
     const [targetVoiceChannel] = getMemberVoiceChannel(interaction.member as GuildMember) ?? getMostPopularVoiceChannel(interaction.guild!);
 
-    const settings = await getGuildSettings(guildId);
-
-    const {playlistLimit} = settings;
-
+    // Acknowledge before database work can exhaust Discord's response window.
     await interaction.deferReply({ephemeral: false});
+
+    const {playlistLimit} = await getGuildSettings(guildId);
 
     let [newSongs, extraMsg] = await this.getSongs.getSongs(query, playlistLimit, shouldSplitChapters);
 
@@ -100,7 +99,7 @@ export default class AddQueryToQueue {
       await connection;
     } else {
       // Let an existing session recover without changing its channel or paused state.
-      await player.ensureVoiceConnectionReady();
+      await player.ensureVoiceConnectionReady({disconnectOnTimeout: true});
     }
 
     queuedSongs.forEach((song, index) => {

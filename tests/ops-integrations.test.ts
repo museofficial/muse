@@ -1914,6 +1914,145 @@ describe('OPS-13 transient voice recovery', () => {
 });
 
 
+describe('existing voice connection readiness', () => {
+  const timeoutError = () => Object.assign(new Error('The operation was aborted'), {name: 'AbortError', code: 'ABORT_ERR'});
+
+  it.each(['forward', 'back'] as const)('preserves %s rollback when a shared socket error rejects a later queue request', async direction => {
+    const sharedWait = makeDeferred<void>();
+    dependencyMocks.entersState.mockReturnValue(sharedWait.promise);
+    const {connection} = makeVoiceConnection({state: {status: 'connecting'}});
+    const player = new Player({} as never, GUILD_ID);
+    player.voiceConnection = connection as never;
+    const songs = ['Previous', 'Original', 'Next'].map(title => ({title, url: title}) as QueuedSong);
+    songs.forEach(song => player.add(song));
+    player.manualForward(1);
+    player.status = STATUS.PLAYING;
+    Object.assign(player, {positionInSeconds: 42});
+    const navigation = direction === 'forward' ? player.forward(1) : player.back();
+    const navigationFailure = expect(navigation).rejects.toThrow('Voice connection could not become ready');
+    const queueRequest = player.ensureVoiceConnectionReady({disconnectOnTimeout: true});
+    const queueFailure = expect(queueRequest).rejects.toThrow('Voice connection could not become ready');
+
+    sharedWait.reject(new Error('Unexpected server response: 522'));
+    await Promise.all([navigationFailure, queueFailure]);
+
+    expect(connection.destroy).not.toHaveBeenCalled();
+    expect(player.getCurrent()).toBe(songs[1]);
+    expect(player.getPosition()).toBe(42);
+  });
+
+  it('does not let an older queue request timeout invalidate a newer navigation rollback', async () => {
+    const firstWait = makeDeferred<void>();
+    const navigationWait = makeDeferred<void>();
+    dependencyMocks.entersState.mockReturnValueOnce(firstWait.promise).mockReturnValueOnce(navigationWait.promise);
+    const {connection} = makeVoiceConnection({state: {status: 'connecting'}});
+    const player = new Player({} as never, GUILD_ID);
+    player.voiceConnection = connection as never;
+    const original = {title: 'Original', url: 'original'} as QueuedSong;
+    player.add(original);
+    player.add({title: 'Next', url: 'next'} as QueuedSong);
+    player.status = STATUS.PLAYING;
+    Object.assign(player, {positionInSeconds: 42});
+
+    const first = player.ensureVoiceConnectionReady({disconnectOnTimeout: true});
+    const firstFailure = expect(first).rejects.toThrow('Voice connection could not become ready');
+    const navigation = player.forward(1);
+    const navigationFailure = expect(navigation).rejects.toThrow('Voice connection could not become ready');
+    firstWait.reject(timeoutError());
+    await firstFailure;
+    expect(connection.destroy).not.toHaveBeenCalled();
+
+    navigationWait.reject(timeoutError());
+    await navigationFailure;
+    expect(player.getCurrent()).toBe(original);
+    expect(player.getPosition()).toBe(42);
+  });
+
+  it.each(['forward', 'back'] as const)('restores the original track and position after a %s readiness timeout', async direction => {
+    const {connection} = makeVoiceConnection({state: {status: 'connecting'}});
+    dependencyMocks.entersState.mockRejectedValue(timeoutError());
+    const player = new Player({} as never, GUILD_ID);
+    player.voiceConnection = connection as never;
+    const songs = ['Previous', 'Original', 'Next'].map(title => ({title, url: title}) as QueuedSong);
+    songs.forEach(song => player.add(song));
+    player.manualForward(1);
+    player.status = STATUS.PLAYING;
+    Object.assign(player, {positionInSeconds: 42});
+    const originalEntry = player.getCurrentQueueEntryId();
+
+    await expect(direction === 'forward' ? player.forward(1) : player.back()).rejects.toThrow('Voice connection could not become ready');
+
+    expect(player.getCurrent()).toBe(songs[1]);
+    expect(player.getCurrentQueueEntryId()).toBe(originalEntry);
+    expect(player.getPosition()).toBe(42);
+    expect(connection.destroy).not.toHaveBeenCalled();
+
+    // The next queue request can retire the connection after navigation has rolled back.
+    await expect(player.ensureVoiceConnectionReady({disconnectOnTimeout: true})).rejects.toThrow('Voice connection could not become ready');
+    expect(player.voiceConnection).toBeNull();
+    expect(player.getCurrent()).toBe(songs[1]);
+    expect(player.getPosition()).toBe(42);
+  });
+
+  it('retires a stalled reconnect while preserving the queue and position for a fresh join', async () => {
+    const {connection} = makeVoiceConnection({state: {status: 'connecting'}, rejoinAttempts: 2});
+    dependencyMocks.entersState.mockRejectedValueOnce(timeoutError());
+    const player = new Player({} as never, GUILD_ID);
+    player.voiceConnection = connection as never;
+    const song = {title: 'Saved track', url: 'abcdefghijk'} as QueuedSong;
+    player.add(song);
+    Object.assign(player, {positionInSeconds: 42});
+
+    await expect(player.ensureVoiceConnectionReady({disconnectOnTimeout: true})).rejects.toThrow(
+      'Voice connection could not become ready (last state: connecting, rejoin attempts: 2). Please try /play again.',
+    );
+
+    expect(connection.destroy).toHaveBeenCalledOnce();
+    expect(player.voiceConnection).toBeNull();
+    expect(player.getCurrent()).toBe(song);
+    expect(player.getPosition()).toBe(42);
+    expect(player.status).toBe(STATUS.PAUSED);
+
+    const {connection: replacement} = makeVoiceConnection();
+    dependencyMocks.joinVoiceChannel.mockReturnValueOnce(replacement);
+    await player.connect({id: 'voice-channel-id', guild: {id: GUILD_ID, voiceAdapterCreator: {}}} as never);
+    expect(player.voiceConnection).toBe(replacement);
+    expect(player.getCurrent()).toBe(song);
+    expect(player.getPosition()).toBe(42);
+  });
+
+  it('does not disconnect a newer connection when an old readiness wait fails', async () => {
+    const readiness = makeDeferred<void>();
+    dependencyMocks.entersState.mockReturnValueOnce(readiness.promise);
+    const {connection: oldConnection} = makeVoiceConnection({state: {status: 'connecting'}});
+    const {connection: replacement} = makeVoiceConnection();
+    const player = new Player({} as never, GUILD_ID);
+    player.voiceConnection = oldConnection as never;
+    const pending = player.ensureVoiceConnectionReady({disconnectOnTimeout: true});
+    player.voiceConnection = replacement as never;
+    readiness.reject(timeoutError());
+
+    await expect(pending).rejects.toThrow('Voice connection could not become ready');
+    expect(player.voiceConnection).toBe(replacement);
+    expect(replacement.destroy).not.toHaveBeenCalled();
+  });
+
+  it('keeps a connection that recovers before its failed wait is handled', async () => {
+    const readiness = makeDeferred<void>();
+    dependencyMocks.entersState.mockReturnValueOnce(readiness.promise);
+    const {connection} = makeVoiceConnection({state: {status: 'connecting'}});
+    const player = new Player({} as never, GUILD_ID);
+    player.voiceConnection = connection as never;
+    const pending = player.ensureVoiceConnectionReady({disconnectOnTimeout: true});
+    connection.state.status = 'ready';
+    readiness.reject(timeoutError());
+
+    await expect(pending).rejects.toThrow('Voice connection could not become ready');
+    expect(player.voiceConnection).toBe(connection);
+    expect(connection.destroy).not.toHaveBeenCalled();
+  });
+});
+
 describe('Initial voice handshake retries', () => {
   const channel = {id: 'voice-channel-id', guild: {id: GUILD_ID, voiceAdapterCreator: {}}};
   const makeInitialConnection = (status = 'connecting', networkCode = 0) => {
