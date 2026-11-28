@@ -11,6 +11,7 @@ import KeyValueCacheProvider from '../services/key-value-cache.js';
 import {ONE_HOUR_IN_SECONDS} from '../utils/constants.js';
 import AddQueryToQueue from '../services/add-query-to-queue.js';
 import {truncate} from '../utils/string.js';
+import {APIApplicationCommandOptionChoice} from 'discord-api-types/v10';
 
 @injectable()
 export default class implements Command {
@@ -85,24 +86,36 @@ export default class implements Command {
       return;
     }
 
-    let suggestions;
+    let suggestions: APIApplicationCommandOptionChoice[];
+    let timeout: NodeJS.Timeout | undefined;
 
     try {
-      suggestions = await this.cache.wrap(
-        getYouTubeAndSpotifySuggestionsFor,
-        query,
-        this.spotify,
-        10,
-        {
-          expiresIn: ONE_HOUR_IN_SECONDS,
-          key: `autocomplete:${query}`,
-        });
+      // Include cache and both providers in the budget, leaving time for Discord.
+      suggestions = await Promise.race([
+        this.cache.wrap(
+          getYouTubeAndSpotifySuggestionsFor,
+          query,
+          this.spotify,
+          10,
+          {
+            expiresIn: ONE_HOUR_IN_SECONDS,
+            key: `autocomplete:${query}`,
+          }),
+        new Promise<APIApplicationCommandOptionChoice[]>(resolve => {
+          timeout = setTimeout(() => {
+            console.warn('Play autocomplete lookup timed out.');
+            resolve([]);
+          }, 2_000);
+        }),
+      ]);
     } catch (error: unknown) {
       if (error instanceof SpotifySuggestionsUnavailableError) {
         suggestions = error.suggestions;
       } else {
         throw error;
       }
+    } finally {
+      clearTimeout(timeout);
     }
 
     // Normalize after reading the cache or fallback so old results obey Discord's limits too.

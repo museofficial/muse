@@ -9,7 +9,7 @@ vi.mock('../src/utils/channels.js', () => ({
   getMostPopularVoiceChannel: () => [{id: 'voice-channel'}],
 }));
 vi.mock('fluent-ffmpeg', () => ({default: vi.fn(() => ({
-  ffprobe: (callback: (error: null, data: object) => void) => callback(null, {}),
+  ffprobe: (_options: string[], callback: (error: null, data: object) => void) => callback(null, {}),
 }))}));
 
 import Player, {MediaSource, QueuedSong, STATUS} from '../src/services/player.js';

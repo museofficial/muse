@@ -124,6 +124,7 @@ type Handler = (...args: never[]) => unknown;
 
 interface StructuralCommand {
   execute?: ReturnType<typeof vi.fn>;
+  handleAutocompleteInteraction?: ReturnType<typeof vi.fn>;
   requiresVC?: boolean | ((interaction: StructuralInteraction) => boolean);
   slashCommand: {
     name: string;
@@ -444,6 +445,48 @@ describe('guild onboarding', () => {
 });
 
 describe('interaction boundaries', () => {
+  it('labels autocomplete failures separately and sends an empty response', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const command = makeCommand('play', {
+      handleAutocompleteInteraction: vi.fn().mockRejectedValue(new Error('provider unavailable')),
+    });
+    const {handlers} = await registerBot(true, [command]);
+    const respond = vi.fn().mockResolvedValue(undefined);
+    const interaction = makeInteraction('play', {
+      isCommand: () => false,
+      isChatInputCommand: () => false,
+      isAutocomplete: () => true,
+      respond,
+      responded: false,
+    } as never);
+
+    await invoke(handlers, 'interactionCreate', interaction);
+
+    expect(errorLog).toHaveBeenCalledWith('Discord interaction failed (autocomplete:/play, guild=guild-id, channel=channel-id, user=member-id): Error: provider unavailable');
+    expect(respond).toHaveBeenCalledExactlyOnceWith([]);
+    expect(interaction.reply).not.toHaveBeenCalled();
+    expect(interaction.editReply).not.toHaveBeenCalled();
+  });
+
+  it('does not respond again after an autocomplete response was sent', async () => {
+    const command = makeCommand('play', {
+      handleAutocompleteInteraction: vi.fn().mockRejectedValue(new Error('already responded')),
+    });
+    const {handlers} = await registerBot(true, [command]);
+    const respond = vi.fn();
+    const interaction = makeInteraction('play', {
+      isCommand: () => false,
+      isChatInputCommand: () => false,
+      isAutocomplete: () => true,
+      respond,
+      responded: true,
+    } as never);
+
+    await invoke(handlers, 'interactionCreate', interaction);
+
+    expect(respond).not.toHaveBeenCalled();
+  });
+
   it('routes durable session buttons before command-owned buttons', async () => {
     const {handlers} = await registerBot(true);
     const interaction = makeInteraction('play', {
