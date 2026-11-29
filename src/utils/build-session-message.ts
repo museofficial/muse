@@ -131,7 +131,7 @@ export const buildSessionMessages = (session: ListeningSessionRecord, player?: P
       button(session, 'next', 'Next', {disabled: !player.canGoForward(1)}),
     ));
     components.push(row(
-      button(session, 'queue', 'Queue'),
+      ...(player.queueSize() > queuePageSize ? [button(session, 'queue', 'View full queue')] : []),
       button(session, 'shuffle', 'Shuffle', {disabled: player.isQueueEmpty()}),
     ));
   }

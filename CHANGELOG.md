@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.2] - 2026-11-28
+
+- Hide the Queue button when all upcoming tracks fit on the player card. Show **View full queue** when there are more tracks to browse, using the server's configured page size.
+
 ## [2.12.1] - 2026-11-28
 
 - Acknowledge queue requests before loading server settings, and bound autocomplete lookups so slow providers do not leave Discord interactions unanswered.
@@ -453,6 +457,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial release
 
 [unreleased]: https://github.com/museofficial/muse/compare/v2.12.0...HEAD
+[2.12.2]: https://github.com/museofficial/muse/compare/v2.12.1...v2.12.2
 [2.12.1]: https://github.com/museofficial/muse/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/museofficial/muse/compare/v2.11.8...v2.12.0
 [2.11.8]: https://github.com/museofficial/muse/compare/v2.11.7...v2.11.8
