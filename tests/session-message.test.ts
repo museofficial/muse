@@ -169,7 +169,7 @@ describe('classic live player', () => {
     ]);
     expect(messages[0].components.map(row => row.components.map(button => button.label))).toEqual([
       ['Previous', '−10s', status === STATUS.PAUSED ? 'Resume' : 'Pause', '+10s', 'Next'],
-      ['Queue', 'Shuffle'],
+      ['View full queue', 'Shuffle'],
     ]);
     expectBoundedMessages(messages);
   });
@@ -187,6 +187,38 @@ describe('classic live player', () => {
     expect(expected.description).not.toContain('Track 11');
   });
 
+  it.each([
+    {pageSize: undefined, upcoming: 0, showFullQueue: false},
+    {pageSize: undefined, upcoming: 9, showFullQueue: false},
+    {pageSize: undefined, upcoming: 10, showFullQueue: false},
+    {pageSize: undefined, upcoming: 11, showFullQueue: true},
+    {pageSize: 3, upcoming: 0, showFullQueue: false},
+    {pageSize: 3, upcoming: 2, showFullQueue: false},
+    {pageSize: 3, upcoming: 3, showFullQueue: false},
+    {pageSize: 3, upcoming: 4, showFullQueue: true},
+  ])('offers the full queue only beyond the preview: $upcoming upcoming, page size $pageSize', ({pageSize, upcoming, showFullQueue}) => {
+    const tracks = Array.from({length: upcoming + 1}, (_, index) => ({
+      ...makeTrack(`https://music.example/${index}`), title: `Track ${index}`,
+    }));
+    const session = makeSession(tracks);
+    const player = makePlayer(tracks);
+    const payload = buildSessionMessage(session, player, pageSize);
+    const controls = payload.components.flatMap(row => row.components);
+    const queueControl = controls.find(button => button.custom_id.includes(':queue:'));
+
+    if (showFullQueue) {
+      expect(queueControl).toMatchObject({label: 'View full queue', custom_id: 'muse-session:session-id:queue:0', disabled: false});
+      const nextPage = buildQueueMessage(session, player, 1, pageSize);
+      expect(nextPage.embeds[0].data.description).toContain(`Track ${(pageSize ?? 10) + 1}`);
+      expect(nextPage.components[0].components.map(button => button.label)).toEqual(['Previous page', 'Next page']);
+    } else {
+      expect(queueControl).toBeUndefined();
+    }
+
+    expect(payload.components[0].components.map(button => button.label)).toEqual(['Previous', '−10s', 'Pause', '+10s', 'Next']);
+    expect(controls.find(button => button.label === 'Shuffle')?.disabled).toBe(upcoming === 0);
+  });
+
   it.each([false, true])('keeps seek and shuffle on the card and disables unavailable actions for live streams: %s', isLive => {
     const track = {...makeTrack('https://music.example/current'), title: 'Current song', isLive};
     const session = makeSession([track]);
@@ -194,7 +226,7 @@ describe('classic live player', () => {
     const controls = payload.components.flatMap(row => row.components);
     const control = (action: string) => controls.find(button => button.custom_id.includes(`:${action}:`))!;
 
-    expect(payload.components.map(row => row.components.length)).toEqual([5, 2]);
+    expect(payload.components.map(row => row.components.length)).toEqual([5, 1]);
     expect(control('previous').disabled).toBe(true);
     expect(control('next').disabled).toBe(true);
     expect(control('backward').disabled).toBe(isLive);
