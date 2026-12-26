@@ -98,6 +98,7 @@ vi.mock('../src/utils/debug.js', () => ({
   default: dependencyMocks.debug,
 }));
 
+import PlayerManager from '../src/managers/player.js';
 import Player, {
   FfmpegMediaUnavailableError,
   FfmpegStartupError,
@@ -2050,6 +2051,32 @@ describe('existing voice connection readiness', () => {
     await expect(pending).rejects.toThrow('Voice connection could not become ready');
     expect(player.voiceConnection).toBe(connection);
     expect(connection.destroy).not.toHaveBeenCalled();
+  });
+});
+
+describe('Voice channel deafen and volume settings', () => {
+  it.each([
+    {deafen: true, reduceVolume: true, listen: false},
+    {deafen: true, reduceVolume: false, listen: false},
+    {deafen: false, reduceVolume: true, listen: true},
+    {deafen: false, reduceVolume: false, listen: false},
+  ])('joins with selfDeaf=$deafen when the server sets volume reduction to $reduceVolume', async ({deafen, reduceVolume, listen}) => {
+    const manager = new PlayerManager({} as never, {} as never, {BOT_DEAFEN: deafen} as never);
+    const {connection, handlers} = makeVoiceConnection({state: {status: 'connecting'}});
+    dependencyMocks.joinVoiceChannel.mockReturnValueOnce(connection);
+    dependencyMocks.getGuildSettings.mockResolvedValueOnce(Object.freeze({
+      turnDownVolumeWhenPeopleSpeak: reduceVolume,
+      turnDownVolumeWhenPeopleSpeakTarget: 20,
+    }));
+    dependencyMocks.entersState.mockImplementationOnce(async () => {
+      handlers.get('stateChange')!({status: 'connecting'}, {status: 'ready'});
+    });
+
+    await manager.get(GUILD_ID).connect({id: 'voice', guild: {id: GUILD_ID, voiceAdapterCreator: {}}} as never);
+
+    expect(dependencyMocks.joinVoiceChannel).toHaveBeenCalledWith(expect.objectContaining({selfDeaf: deafen}));
+    const speaking = connection.receiver.speaking;
+    expect(speaking.on.mock.calls.map(([event]) => event)).toEqual(listen ? ['start', 'end'] : []);
   });
 });
 

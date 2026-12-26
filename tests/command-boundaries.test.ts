@@ -149,7 +149,7 @@ const makeCommands = () => {
 
   return [
     new Clear(playerManager),
-    new Config(),
+    new Config({BOT_DEAFEN: false}),
     new Disconnect(playerManager),
     new Favorites(addQueryToQueue),
     new ForwardSeek(playerManager),
@@ -269,7 +269,7 @@ describe('command metadata', () => {
   });
 
   it('limits /config to members with Manage Guild by default', () => {
-    const config = new Config().slashCommand.toJSON();
+    const config = new Config({BOT_DEAFEN: false}).slashCommand.toJSON();
 
     expect(config.default_member_permissions).toBe(PermissionFlagsBits.ManageGuild.toString());
   });
@@ -650,6 +650,33 @@ describe('/loop', () => {
   });
 });
 
+describe('/config voice settings', () => {
+  it('shows that a saved volume setting is inactive while deafened', async () => {
+    mocks.getGuildSettings.mockResolvedValue({turnDownVolumeWhenPeopleSpeak: true, turnDownVolumeWhenPeopleSpeakTarget: 23});
+    const {interaction, reply} = makeInteraction({subcommand: 'get'});
+
+    await new Config({BOT_DEAFEN: true}).execute(interaction);
+
+    const description = reply.mock.calls[0][0].embeds[0].toJSON().description;
+    expect(description).toContain('**Reduce volume when people speak**: off while Muse is deafened (saved as yes)');
+    expect(description).toContain('**Reduce volume when people speak target**: 23');
+    expect(mocks.settingUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['set-reduce-vol-when-voice', {turnDownVolumeWhenPeopleSpeak: true}],
+    ['set-reduce-vol-when-voice-target', {turnDownVolumeWhenPeopleSpeakTarget: 23}],
+  ] as const)('saves %s and explains the override while deafened', async (subcommand, data) => {
+    const {interaction, reply} = makeInteraction({subcommand, integers: {volume: 23}});
+    vi.mocked(interaction.options.getBoolean).mockReturnValue(true);
+
+    await new Config({BOT_DEAFEN: true}).execute(interaction);
+
+    expect(mocks.settingUpdate).toHaveBeenCalledWith({where: {guildId: 'guild'}, data});
+    expect(reply).toHaveBeenCalledWith(expect.stringContaining('Automatic volume reduction is off while Muse is deafened.'));
+  });
+});
+
 describe('/config get', () => {
   it('shows the voice reduction target and omits the obsolete response visibility setting', async () => {
     mocks.getGuildSettings.mockResolvedValue({
@@ -665,13 +692,14 @@ describe('/config get', () => {
     });
     const {interaction, reply} = makeInteraction({subcommand: 'get'});
 
-    await new Config().execute(interaction);
+    await new Config({BOT_DEAFEN: false}).execute(interaction);
 
     const response = reply.mock.calls[0][0] as {embeds: Array<{toJSON: () => {description?: string}}>};
     const description = response.embeds[0].toJSON().description;
+    expect(description).toContain('**Reduce volume when people speak**: yes\n');
     expect(description).not.toContain('requester only');
     expect(description).not.toContain('queueAddResponseEphemeral');
-    const subcommands = new Config().slashCommand.toJSON().options!.map(option => option.name);
+    const subcommands = new Config({BOT_DEAFEN: false}).slashCommand.toJSON().options!.map(option => option.name);
     expect(subcommands).not.toContain('set-queue-add-response-hidden');
     expect(description).toContain('**Reduce volume when people speak target**: 23');
   });

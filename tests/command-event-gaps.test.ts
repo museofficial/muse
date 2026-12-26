@@ -169,7 +169,7 @@ describe('/config set-wait-after-queue-empties', () => {
   it.each([0, 37])('persists the nonnegative delay %i', async delay => {
     const {interaction, reply} = makeConfigInteraction(delay);
 
-    await new Config().execute(interaction);
+    await new Config({BOT_DEAFEN: false}).execute(interaction);
 
     expect(mocks.getGuildSettings).toHaveBeenCalledWith(GUILD_ID);
     expect(mocks.settingUpdate).toHaveBeenCalledWith({

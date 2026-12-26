@@ -1,6 +1,8 @@
 import {SlashCommandBuilder} from '@discordjs/builders';
 import {ChatInputCommandInteraction, EmbedBuilder, PermissionFlagsBits} from 'discord.js';
-import {injectable} from 'inversify';
+import {inject, injectable} from 'inversify';
+import type Config from '../services/config.js';
+import {TYPES} from '../types.js';
 import {prisma} from '../utils/db.js';
 import Command from './index.js';
 import {getGuildSettings} from '../utils/get-guild-settings.js';
@@ -78,9 +80,13 @@ export default class implements Command {
       .setName('get')
       .setDescription('show all settings'));
 
+  constructor(@inject(TYPES.Config) private readonly botConfig: Pick<Config, 'BOT_DEAFEN'>) {}
+
   async execute(interaction: ChatInputCommandInteraction) {
     // Ensure guild settings exist before trying to update
     await getGuildSettings(interaction.guild!.id);
+
+    const voiceNotice = this.botConfig.BOT_DEAFEN ? '. Automatic volume reduction is off while Muse is deafened.' : '';
 
     switch (interaction.options.getSubcommand()) {
       case 'set-playlist-limit': {
@@ -201,7 +207,7 @@ export default class implements Command {
           },
         });
 
-        await interaction.reply('👍 turn down volume setting updated');
+        await interaction.reply(`👍 turn down volume setting updated${voiceNotice}`);
 
         break;
       }
@@ -218,7 +224,7 @@ export default class implements Command {
           },
         });
 
-        await interaction.reply('👍 turn down volume target setting updated');
+        await interaction.reply(`👍 turn down volume target setting updated${voiceNotice}`);
 
         break;
       }
@@ -228,6 +234,7 @@ export default class implements Command {
 
         const config = await getGuildSettings(interaction.guild!.id);
 
+        const reduction = config.turnDownVolumeWhenPeopleSpeak ? 'yes' : 'no';
         const settingsToShow = {
           'Playlist Limit': config.playlistLimit,
           'Wait before leaving after queue empty': config.secondsToWaitAfterQueueEmpties === 0
@@ -237,7 +244,9 @@ export default class implements Command {
           'Auto announce next song in queue': config.autoAnnounceNextSong ? 'yes' : 'no',
           'Default Volume': config.defaultVolume,
           'Default queue page size': config.defaultQueuePageSize,
-          'Reduce volume when people speak': config.turnDownVolumeWhenPeopleSpeak ? 'yes' : 'no',
+          'Reduce volume when people speak': this.botConfig.BOT_DEAFEN
+            ? `off while Muse is deafened (saved as ${reduction})`
+            : reduction,
           'Reduce volume when people speak target': config.turnDownVolumeWhenPeopleSpeakTarget,
         };
 

@@ -34,6 +34,7 @@ export default class {
         async song => this.youtubeAPI.findAudioFallback(song),
         this.config.PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
         this.sessionHistoryStore ? new ListeningSession(guildId, this.sessionHistoryStore) : undefined,
+        this.config.BOT_DEAFEN,
       );
 
       this.guildPlayers.set(guildId, player);

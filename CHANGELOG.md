@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Set `BOT_DEAFEN=true` and restart Muse to join voice channels deafened on all servers. Muse skips automatic volume reduction and keeps each server's settings.
+
 ## [2.12.2] - 2026-11-28
 
 - Hide the Queue button when all upcoming tracks fit on the player card. Show **View full queue** when there are more tracks to browse, using the server's configured page size.

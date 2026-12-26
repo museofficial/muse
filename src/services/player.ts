@@ -155,7 +155,6 @@ export default class {
   private volumeBeforeVoiceActivity?: number;
   private voiceActivityVolumeTarget?: number;
   private voiceActivitySessionGeneration = 0;
-  private readonly selfDeaf = process.env.BOT_DEAFEN === 'true';
   private hasRegisteredVoiceActivityListener = false;
 
   constructor(
@@ -164,6 +163,7 @@ export default class {
     ageRestrictedFallbackResolver?: AgeRestrictedFallbackResolver,
     playingMessageUpdateIntervalSeconds = DEFAULT_PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
     public readonly listeningSession?: ListeningSession,
+    private readonly selfDeaf = false,
   ) {
     this.fileCache = fileCache;
     this.guildId = guildId;
