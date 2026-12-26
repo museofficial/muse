@@ -155,6 +155,7 @@ export default class {
   private volumeBeforeVoiceActivity?: number;
   private voiceActivityVolumeTarget?: number;
   private voiceActivitySessionGeneration = 0;
+  private readonly selfDeaf = process.env.BOT_DEAFEN === 'true';
   private hasRegisteredVoiceActivityListener = false;
 
   constructor(
@@ -406,7 +407,7 @@ export default class {
   registerVoiceActivityListener(guildSettings: Setting) {
     const {turnDownVolumeWhenPeopleSpeak, turnDownVolumeWhenPeopleSpeakTarget} = guildSettings;
     const {voiceConnection, currentChannel} = this;
-    if (!turnDownVolumeWhenPeopleSpeak || !voiceConnection || !currentChannel) {
+    if (this.selfDeaf || !turnDownVolumeWhenPeopleSpeak || !voiceConnection || !currentChannel) {
       return;
     }
 
@@ -678,7 +679,7 @@ export default class {
       const voiceConnection = joinVoiceChannel({
         channelId: channel.id,
         guildId: channel.guild.id,
-        selfDeaf: false,
+        selfDeaf: this.selfDeaf,
         adapterCreator: channel.guild.voiceAdapterCreator as DiscordGatewayAdapterCreator,
       });
 
