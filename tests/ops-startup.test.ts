@@ -7,6 +7,7 @@ const CONFIG_ENV_KEYS = [
   'BOT_ACTIVITY',
   'BOT_ACTIVITY_TYPE',
   'BOT_ACTIVITY_URL',
+  'BOT_DEAFEN',
   'BOT_STATUS',
   'CACHE_LIMIT',
   'DATA_DIR',
@@ -71,6 +72,7 @@ describe('OPS-01 environment and config loading', () => {
     await fs.writeFile(explicitEnvironmentFile, [
       'DISCORD_TOKEN=explicit-token',
       'YOUTUBE_API_KEY=explicit-youtube-key',
+      'BOT_DEAFEN=true',
       'DATA_DIR=./explicit-data',
       '',
     ].join('\n'));
@@ -79,12 +81,14 @@ describe('OPS-01 environment and config loading', () => {
     const resolvedTemporaryRoot = process.cwd();
     expect(defaultConfig.DISCORD_TOKEN).toBe('default-token');
     expect(defaultConfig.YOUTUBE_API_KEY).toBe('default-youtube-key');
+    expect(defaultConfig.BOT_DEAFEN).toBe(false);
     expect(defaultConfig.DATA_DIR).toBe(path.join(resolvedTemporaryRoot, 'default-data'));
 
     const explicitModule = await loadConfig({ENV_FILE: explicitEnvironmentFile});
     const explicitConfig = new explicitModule.default();
     expect(explicitConfig.DISCORD_TOKEN).toBe('explicit-token');
     expect(explicitConfig.YOUTUBE_API_KEY).toBe('explicit-youtube-key');
+    expect(explicitConfig.BOT_DEAFEN).toBe(true);
     expect(explicitConfig.DATA_DIR).toBe(path.join(resolvedTemporaryRoot, 'explicit-data'));
   });
 
@@ -157,6 +161,7 @@ describe('OPS-01 environment and config loading', () => {
   it('requires literal true for booleans and accepts only finite numeric results', async () => {
     const {default: Config} = await loadConfig({
       DISCORD_TOKEN: 'discord-secret',
+      BOT_DEAFEN: 'TRUE',
       ENABLE_SPONSORBLOCK: 'TRUE',
       PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS: '9',
       REGISTER_COMMANDS_ON_BOT: 'true',
@@ -167,6 +172,7 @@ describe('OPS-01 environment and config loading', () => {
     const config = new Config();
 
     expect(config.REGISTER_COMMANDS_ON_BOT).toBe(true);
+    expect(config.BOT_DEAFEN).toBe(false);
     expect(config.ENABLE_SPONSORBLOCK).toBe(false);
     expect(config.YT_DLP_AUTO_UPDATE).toBe(false);
     expect(config.SPONSORBLOCK_TIMEOUT).toBe(17);

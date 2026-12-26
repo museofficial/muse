@@ -163,6 +163,7 @@ export default class {
     ageRestrictedFallbackResolver?: AgeRestrictedFallbackResolver,
     playingMessageUpdateIntervalSeconds = DEFAULT_PLAYING_MESSAGE_UPDATE_INTERVAL_SECONDS,
     public readonly listeningSession?: ListeningSession,
+    private readonly selfDeaf = false,
   ) {
     this.fileCache = fileCache;
     this.guildId = guildId;
@@ -406,7 +407,7 @@ export default class {
   registerVoiceActivityListener(guildSettings: Setting) {
     const {turnDownVolumeWhenPeopleSpeak, turnDownVolumeWhenPeopleSpeakTarget} = guildSettings;
     const {voiceConnection, currentChannel} = this;
-    if (!turnDownVolumeWhenPeopleSpeak || !voiceConnection || !currentChannel) {
+    if (this.selfDeaf || !turnDownVolumeWhenPeopleSpeak || !voiceConnection || !currentChannel) {
       return;
     }
 
@@ -678,7 +679,7 @@ export default class {
       const voiceConnection = joinVoiceChannel({
         channelId: channel.id,
         guildId: channel.guild.id,
-        selfDeaf: false,
+        selfDeaf: this.selfDeaf,
         adapterCreator: channel.guild.voiceAdapterCreator as DiscordGatewayAdapterCreator,
       });
 

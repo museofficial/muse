@@ -282,6 +282,8 @@ You can configure the bot to automatically turn down the volume when people are 
 - `/config set-reduce-vol-when-voice false` - Disable automatic volume reduction
 - `/config set-reduce-vol-when-voice-target <volume>` - Set the target volume percentage when people speak (0-100, default is 20)
 
+Set `BOT_DEAFEN=true` and restart Muse to join voice channels deafened on all servers. Muse will skip speech detection and automatic volume reduction. Set `BOT_DEAFEN=false` (the default) or remove it and restart to use each server's saved settings again.
+
 ### Troubleshooting voice connection timeouts
 
 Muse retries a stalled initial voice handshake up to three times, waiting up to 20 seconds per attempt. Requests are added to the queue only after the connection is ready; a failed join leaves the existing queue intact. A later successful request can still resume songs that were already queued intentionally.
