@@ -53,6 +53,17 @@ export interface YtDlpUpdateResult {
 
 export type YtDlpMediaUnavailableReason = 'age-restricted' | 'unavailable';
 
+// A verification challenge applies to the session. Skipping the track or
+// retrying a different format cannot satisfy it.
+export class YouTubeVerificationError extends Error {
+  constructor() {
+    super('YouTube requires verification. Ask the bot owner to check YouTube access, then try /resume.');
+    this.name = 'YouTubeVerificationError';
+  }
+}
+
+const isYouTubeVerification = (detail: string) => /sign in to confirm you(?:['’]re| are) not a bot/i.test(detail);
+
 export class YtDlpMediaUnavailableError extends Error {
   readonly reason: YtDlpMediaUnavailableReason;
 
@@ -344,6 +355,7 @@ const extractMedia = async (url: string, playlistLimit?: number, useYouTubeCooki
       } catch (error: unknown) {
         if (playlistLimit !== undefined
           || !isExecaError(error)
+          || (useYouTubeCookies && isYouTubeVerification(getExecaErrorMessage(error)))
           || !/Requested format is not available/i.test(error.stderr ?? '')) {
           throw error;
         }
@@ -360,6 +372,10 @@ const extractMedia = async (url: string, playlistLimit?: number, useYouTubeCooki
     }, useYouTubeCookies);
   } catch (error: unknown) {
     if (isExecaError(error)) {
+      if (useYouTubeCookies && isYouTubeVerification(getExecaErrorMessage(error))) {
+        throw new YouTubeVerificationError();
+      }
+
       const detail = error.stderr?.trim() ?? error.shortMessage ?? 'Unknown yt-dlp error';
       const extractionError = `yt-dlp failed to extract media: ${detail}`;
 

@@ -131,6 +131,14 @@ describe('session loop indicators', () => {
 });
 
 describe('classic live player', () => {
+  it('shows recovery instructions on the paused card without overflowing a long queue', () => {
+    const tracks = Array.from({length: 12}, () => makeTrack('https://radio.example/' + 'x'.repeat(500)));
+    const playbackNotice = 'YouTube requires verification. Ask the bot owner to check YouTube access, then try /resume.';
+    const messages = buildSessionMessages(makeSession(tracks), makePlayer(tracks, {status: STATUS.PAUSED, playbackNotice}));
+    expect(messages[0].embeds[0].data.description).toContain(playbackNotice);
+    expectBoundedMessages(messages);
+  });
+
   it.each([STATUS.PLAYING, STATUS.PAUSED])('preserves the classic artwork, progress, requester, source, and queue details while %s', status => {
     const current = {
       ...makeTrack('abcdefghijk'),

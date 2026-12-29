@@ -1,3 +1,4 @@
+import {performance} from 'node:perf_hooks';
 import {
   MessageReaction,
   PartialMessageReaction,
@@ -61,6 +62,7 @@ export default async (
     return;
   }
 
+  const requestedAt = performance.now();
   const completeReaction = reaction.partial ? await reaction.fetch() : reaction;
   const message = completeReaction.message.partial
     ? await completeReaction.message.fetch()
@@ -150,7 +152,7 @@ export default async (
       if (player.status === STATUS.PLAYING) {
         player.pause();
       } else if (player.status === STATUS.PAUSED && player.getCurrent()) {
-        await player.play();
+        await player.play({resume: true, requestedAt});
         player.refreshPlayingMessage();
       }
 

@@ -67,9 +67,10 @@ vi.mock('../src/utils/channels.js', () => ({
 }));
 
 import Play from '../src/commands/play.js';
+import Resume from '../src/commands/resume.js';
 import AddQueryToQueue from '../src/services/add-query-to-queue.js';
 import Player, {FfmpegMediaUnavailableError, MediaSource, QueuedSong, SongMetadata, STATUS} from '../src/services/player.js';
-import {getYouTubeMediaSource, YtDlpMediaUnavailableError} from '../src/utils/yt-dlp.js';
+import {getYouTubeMediaSource, YouTubeVerificationError, YtDlpMediaUnavailableError} from '../src/utils/yt-dlp.js';
 
 const GUILD_ID = 'guild-id';
 const ORIGINAL_YT_DLP_COOKIES_PATH = process.env.YT_DLP_COOKIES_PATH;
@@ -526,9 +527,41 @@ describe('PLAY-13 private cookie-copy preservation', () => {
       await fs.rm(fixtureDirectory, {recursive: true, force: true});
     }
   });
+
+  it('does not fall back to anonymous extraction after a signed-in verification rejection', async () => {
+    const directory = await fs.mkdtemp(path.join(tmpdir(), 'muse-verification-'));
+    const sourcePath = path.join(directory, 'cookies.txt');
+    try {
+      await fs.writeFile(sourcePath, 'fixture', {mode: 0o600});
+      process.env.YT_DLP_COOKIES_PATH = sourcePath;
+      dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+
+      await expect(getYouTubeMediaSource('abcdefghijk')).rejects.toThrow('YouTube requires verification');
+      expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+      const args = dependencyMocks.execa.mock.calls[0][1] as string[];
+      expect(args).toContain('--cookies');
+      await expect(fs.access(args[args.indexOf('--cookies') + 1])).rejects.toMatchObject({code: 'ENOENT'});
+      await expect(fs.readFile(sourcePath, 'utf8')).resolves.toBe('fixture');
+    } finally {
+      await fs.rm(directory, {recursive: true, force: true});
+    }
+  });
 });
 
 describe('PLAY-14 yt-dlp unavailable classification preservation', () => {
+  it.each(['you\'re', 'you’re'])('reports a verification challenge (%s) without exposing extractor instructions', async wording => {
+    const detail = `ERROR: [youtube] abcdefghijk: Sign in to confirm ${wording} not a bot. Use --cookies for authentication.\nRequested format is not available`;
+    dependencyMocks.execa.mockRejectedValue({stderr: detail});
+
+    const error = await getYouTubeMediaSource('abcdefghijk').catch((error: unknown) => error);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(YtDlpMediaUnavailableError);
+    expect(error).toMatchObject({name: 'YouTubeVerificationError', message: expect.stringContaining('YouTube requires verification')});
+    expect((error as Error).message).not.toMatch(/--cookies|abcdefghijk|format is not available/);
+    expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['This video is not available', 'unavailable'],
     ['Video unavailable', 'unavailable'],
@@ -639,6 +672,43 @@ describe('PLAY-14 unplayable queue continuation preservation', () => {
     expect(player.getQueue().map(song => song.title)).toEqual(['Must remain upcoming']);
     expect(player.status).toBe(STATUS.PAUSED);
   });
+
+  it('consumes a verification failure during join once and lets the listener resume after access returns', async () => {
+    const fallbackResolver = vi.fn();
+    const fileCache = {getEntryFor: vi.fn().mockResolvedValue(null)};
+    const player = new Player(fileCache as never, GUILD_ID, fallbackResolver);
+    player.voiceConnection = makeVoiceConnection() as never;
+    const createRemoteReadStream = vi.fn().mockResolvedValue(Readable.from([]));
+    Object.assign(player, {createRemoteReadStream});
+    const current = {...makeQueuedSong('Current'), url: 'abcdefghijk'};
+    const upcoming = makeQueuedSong('Must remain upcoming');
+    player.add(current);
+    player.add(upcoming);
+    const manualForward = vi.spyOn(player, 'manualForward');
+    dependencyMocks.execa.mockRejectedValueOnce({
+      stderr: 'ERROR: [youtube] abcdefghijk: Sign in to confirm you’re not a bot. Use --cookies for authentication.',
+    });
+
+    player.prepareAudio(current);
+    await flushAsyncWork();
+    await expect(player.play()).rejects.toThrow('YouTube requires verification');
+
+    expect(player.getCurrent()).toBe(current);
+    expect(player.getQueue()).toEqual([upcoming]);
+    expect(player.status).toBe(STATUS.PAUSED);
+    expect(manualForward).not.toHaveBeenCalled();
+    expect(fallbackResolver).not.toHaveBeenCalled();
+    expect(createRemoteReadStream).not.toHaveBeenCalled();
+    expect(dependencyMocks.createAudioPlayer).not.toHaveBeenCalled();
+    expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+
+    await player.play({resume: true});
+    expect(player.getCurrent()).toBe(current);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(createRemoteReadStream).toHaveBeenCalledOnce();
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    player.stop();
+  });
 });
 
 describe('CTRL-20 audio-idle advance preservation', () => {
@@ -650,6 +720,46 @@ describe('CTRL-20 audio-idle advance preservation', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('keeps the challenged next entry at zero after natural completion and resumes it once', async () => {
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    const createRemoteReadStream = vi.fn().mockResolvedValue(Readable.from([]));
+    Object.assign(player, {createRemoteReadStream});
+    const next = {...makeQueuedSong('Second'), url: 'nextvideo01', length: 10};
+    const later = makeQueuedSong('Later');
+    player.add(makeQueuedSong('Finished'));
+    player.add(next);
+    player.add(later);
+    await player.play();
+    const render = vi.fn();
+    player.setPlayingMessageUpdater(async () => {
+      render(player.playbackNotice);
+    });
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: [youtube] nextvideo01: Sign in to confirm you’re not a bot.'});
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    render.mockClear();
+
+    await expect(getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'}))
+      .rejects.toThrow('YouTube requires verification');
+
+    expect(player.getCurrent()).toBe(next);
+    expect(player.getPosition()).toBe(0);
+    expect(player.status).toBe(STATUS.PAUSED);
+    expect(player.getQueue()).toEqual([later]);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    expect(render).toHaveBeenLastCalledWith(expect.stringContaining('YouTube requires verification'));
+
+    await player.play({resume: true});
+    expect(player.getCurrent()).toBe(next);
+    expect(player.getPosition()).toBe(0);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(player.playbackNotice).toBeUndefined();
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(3);
+    expect(dependencyMocks.execa.mock.calls[2][1].at(-1)).toContain(next.url);
+    player.stop();
   });
 
   it('ignores Idle emitted when a manual transition programmatically stops the prior audio player', async () => {
@@ -761,6 +871,443 @@ describe('CTRL-20 audio-idle advance preservation', () => {
     expect(player.getCurrent()?.title).toBe('Third');
     expect(send).toHaveBeenCalledOnce();
     expect(send).toHaveBeenCalledWith({embeds: [{title: 'playing'}]});
+  });
+
+  it.each(['pending', 'acknowledging', 'rejected'])('allows a retry only after a challenge was received before resume (prefetch %s)', async state => {
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([]))});
+    const next = makeQueuedSong('Next');
+    player.add(makeQueuedSong('Current'));
+    player.add(next);
+    await player.play();
+    const pending = makeDeferred<void>();
+    dependencyMocks.execa.mockImplementationOnce(async () => {
+      await pending.promise;
+      throw {stderr: 'ERROR: Sign in to confirm you’re not a bot.'};
+    });
+    if (state === 'rejected') {
+      pending.resolve();
+    }
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    player.pause();
+    await player.forward(1);
+    if (state === 'acknowledging') {
+      const interaction = makeQueueInteraction();
+      const command = new Resume({get: () => player} as never, {ensureMessage: vi.fn()} as never);
+      interaction.deferReply.mockImplementationOnce(async () => {
+        pending.resolve();
+        await flushAsyncWork();
+      });
+      await expect(command.execute(interaction as never)).rejects.toBeInstanceOf(YouTubeVerificationError);
+      expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    }
+
+    if (state === 'pending') {
+      const resuming = player.play({resume: true});
+      await flushAsyncWork();
+      pending.resolve();
+      await expect(resuming).rejects.toBeInstanceOf(YouTubeVerificationError);
+      expect(player.status).toBe(STATUS.PAUSED);
+      expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    }
+
+    await player.play({resume: true});
+    expect(player.getCurrent()).toBe(next);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(3);
+    player.stop();
+  });
+
+  it('does not interrupt a recovered stream when another resume finishes acknowledging late', async () => {
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    const createRemoteReadStream = vi.fn().mockResolvedValue(Readable.from([]));
+    Object.assign(player, {createRemoteReadStream});
+    player.add(makeQueuedSong('First'));
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    await expect(player.play()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    const interaction = makeQueueInteraction();
+    const command = new Resume({get: () => player} as never, {ensureMessage: vi.fn()} as never);
+    interaction.deferReply.mockImplementationOnce(async () => {
+      await player.play({resume: true});
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    await command.execute(interaction as never);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    expect(createRemoteReadStream).toHaveBeenCalledOnce();
+    expect(player.getPosition()).toBe(1);
+    player.stop();
+  });
+
+  it.each([true, false])('shares a pending retry between concurrent resume controls (success %s)', async success => {
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    const createRemoteReadStream = vi.fn().mockResolvedValue(Readable.from([]));
+    Object.assign(player, {createRemoteReadStream});
+    player.add(makeQueuedSong('First'));
+    const challenge = {stderr: 'ERROR: Sign in to confirm you’re not a bot.'};
+    const pending = makeDeferred<void>();
+    dependencyMocks.execa.mockRejectedValueOnce(challenge).mockImplementationOnce(async () => {
+      await pending.promise;
+      if (!success) {
+        throw challenge;
+      }
+
+      return {stdout: VALID_MEDIA_RESPONSE};
+    });
+    await expect(player.play()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    const first = player.play({resume: true});
+    await flushAsyncWork();
+    const second = player.play({resume: true});
+    await flushAsyncWork();
+    pending.resolve();
+    const results = await Promise.allSettled([first, second]);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    expect(results.every(result => result.status === (success ? 'fulfilled' : 'rejected'))).toBe(true);
+    if (!success) {
+      expect(player.status).toBe(STATUS.PAUSED);
+      await player.play({resume: true});
+      expect(dependencyMocks.execa).toHaveBeenCalledTimes(3);
+    }
+
+    expect(createRemoteReadStream).toHaveBeenCalledOnce();
+    expect(player.status).toBe(STATUS.PLAYING);
+    player.stop();
+  });
+
+  it('does not treat a skipped unavailable entry as an explicit resume of a challenged prefetch', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {
+      createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([])),
+      createReadStream: vi.fn().mockRejectedValue(new FfmpegMediaUnavailableError(new Error('Server returned 404 Not Found'))),
+    });
+    const next = makeQueuedSong('Next');
+    player.add(makeQueuedSong('First'));
+    player.add(next);
+    await player.play();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    await vi.advanceTimersByTimeAsync(60_000);
+    player.add({...makeQueuedSong('Missing'), source: MediaSource.HLS}, {immediate: true});
+    await expect(getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'}))
+      .rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getCurrent()).toBe(next);
+    expect(player.status).toBe(STATUS.PAUSED);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    player.stop();
+  });
+
+  it('does not retry a rejected prefetch when a listener navigates back before resuming', async () => {
+    const {player} = makeProductionStreamPlayer();
+    const first = makeQueuedSong('First');
+    const next = makeQueuedSong('Next');
+    player.add(first);
+    player.add(next);
+    await player.play();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    await vi.advanceTimersByTimeAsync(60_000);
+    player.pause();
+    await player.forward(1);
+    await player.back();
+    await player.play({resume: true});
+    expect(player.getCurrent()).toBe(first);
+    Object.assign(player, {fileCache: {getEntryFor: vi.fn().mockResolvedValue(null)}});
+    await expect(getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'}))
+      .rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getCurrent()).toBe(next);
+    expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+    player.stop();
+  });
+
+  it('retains a challenged prefetch when navigation retires the waiting playback attempt', async () => {
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([]))});
+    const first = makeQueuedSong('First');
+    player.add(first);
+    player.add(makeQueuedSong('Next'));
+    await player.play();
+    const pending = makeDeferred<void>();
+    dependencyMocks.execa.mockImplementationOnce(async () => {
+      await pending.promise;
+      throw {stderr: 'ERROR: Sign in to confirm you’re not a bot.'};
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    const idle = getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'});
+    await flushAsyncWork();
+    await player.back();
+    pending.resolve();
+    await idle;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(player.getCurrent()).toBe(first);
+    await expect(getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'}))
+      .rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(3);
+    player.stop();
+  });
+
+  it('keeps a verification rejection when the cached next track cannot be decoded', async () => {
+    const fileCache = {getEntryFor: vi.fn().mockResolvedValue(null), invalidate: vi.fn()};
+    const player = new Player(fileCache as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {
+      createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([])),
+      createReadStream: vi.fn().mockRejectedValue(new FfmpegMediaUnavailableError(new Error('corrupt'), 'invalid-output')),
+    });
+    player.add(makeQueuedSong('First'));
+    player.add(makeQueuedSong('Next'));
+    await player.play();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    await vi.advanceTimersByTimeAsync(60_000);
+    fileCache.getEntryFor.mockResolvedValueOnce({path: '/cached/example', generation: 'corrupt'});
+    await expect(getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'}))
+      .rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(fileCache.invalidate).toHaveBeenCalledOnce();
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    player.stop();
+  });
+
+  it.each(['unpause', 'seek'])('keeps the next chapter’s rejected preparation after a cached %s', async action => {
+    const {player} = makeProductionStreamPlayer();
+    const first = makeQueuedSong('First');
+    player.add(first);
+    player.add({...first, offset: first.length, title: 'Next'});
+    await player.play();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    await vi.advanceTimersByTimeAsync(60_000);
+    if (action === 'seek') {
+      await player.seek(62);
+    } else {
+      player.pause();
+      await player.play({resume: true});
+    }
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+    player.stop();
+  });
+
+  it.each([false, true])('remembers a rejected transition after going back to cached audio (retry in flight %s)', async retry => {
+    const {player} = makeProductionStreamPlayer();
+    const cached = {path: '/cached/first.webm', generation: 'cached'};
+    const getEntryFor = vi.fn().mockResolvedValue(null).mockResolvedValueOnce(cached);
+    Object.assign(player, {fileCache: {getEntryFor}, createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([]))});
+    player.add(makeQueuedSong('First'));
+    player.add(makeQueuedSong('Next'));
+    await player.play();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    await vi.advanceTimersByTimeAsync(60_000);
+    const idle = () => getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'});
+    await expect(idle()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    const pending = makeDeferred<void>();
+    let resuming: Promise<void> | undefined;
+    if (retry) {
+      dependencyMocks.execa.mockImplementationOnce(async () => {
+        await pending.promise;
+        throw {stderr: 'ERROR: Sign in to confirm you’re not a bot.'};
+      });
+      resuming = player.play({resume: true});
+      await flushAsyncWork();
+      expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    }
+
+    getEntryFor.mockResolvedValueOnce(cached);
+    await player.back();
+    if (resuming) {
+      pending.resolve();
+      await expect(resuming).rejects.toBeInstanceOf(YouTubeVerificationError);
+    }
+
+    await player.play({resume: true});
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(idle()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(retry ? 2 : 1);
+    await player.play({resume: true});
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(retry ? 3 : 2);
+    player.stop();
+  });
+
+  it('retries a rejected preparation belonging to the restored queue entry on explicit resume', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const original = makeQueuedSong('Original');
+    const alternate = makeSong('Alternate');
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID, async () => alternate);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([]))});
+    player.add(original);
+    const restricted = {stderr: 'ERROR: Sign in to confirm your age'};
+    dependencyMocks.execa.mockRejectedValueOnce(restricted)
+      .mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'})
+      .mockRejectedValueOnce(restricted);
+    await expect(player.play()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getCurrent()).toBe(original);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    await player.play({resume: true});
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(4);
+    expect(player.getCurrent()?.url).toBe(alternate.url);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(player.playbackNotice).toBeUndefined();
+    player.stop();
+  });
+
+  it('skips unavailable chapters when a retry replaces a verification error with an unavailable response', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([]))});
+    const first = makeQueuedSong('First');
+    const later = makeQueuedSong('Later');
+    player.add(first);
+    player.add({...first, offset: first.length, title: 'Next'});
+    player.add(later);
+    const unavailable = {stderr: 'ERROR: Video unavailable'};
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'})
+      .mockRejectedValueOnce(unavailable).mockRejectedValueOnce(unavailable);
+    await expect(player.play()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    await player.play({resume: true});
+    expect(player.getCurrent()).toBe(later);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(player.playbackNotice).toBeUndefined();
+    player.stop();
+  });
+
+  it('expires a challenge relative to the latest rejected extraction, not the initial prefetch', async () => {
+    const {player} = makeProductionStreamPlayer();
+    const getEntryFor = vi.fn().mockResolvedValue(null);
+    player.add(makeQueuedSong('First'));
+    player.add(makeQueuedSong('Next'));
+    await player.play();
+    Object.assign(player, {fileCache: {getEntryFor}});
+    const challenge = {stderr: 'ERROR: Sign in to confirm you’re not a bot.'};
+    dependencyMocks.execa.mockRejectedValueOnce(challenge).mockRejectedValueOnce(challenge);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'}))
+      .rejects.toBeInstanceOf(YouTubeVerificationError);
+    await vi.advanceTimersByTimeAsync(570_000);
+    await expect(player.play({resume: true})).rejects.toBeInstanceOf(YouTubeVerificationError);
+    getEntryFor.mockResolvedValueOnce({path: '/cached/first.webm', generation: 'cached'});
+    await player.back();
+    await player.play({resume: true});
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    player.stop();
+  });
+
+  it('prepares an upcoming chapter even when the first one was already cached during join', async () => {
+    const {player} = makeProductionStreamPlayer();
+    const first = makeQueuedSong('First');
+    player.prepareAudio(first);
+    await flushAsyncWork();
+    player.add(first);
+    player.add({...first, offset: first.length, title: 'Next'});
+    await player.play();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+    player.stop();
+  });
+
+  it.each([{isLive: true}, {length: 0}, {source: MediaSource.HLS}])('does not prepare the next song during an indefinite stream %o', async overrides => {
+    const {player} = makeReadyPlayer();
+    player.add({...makeQueuedSong('First'), ...overrides});
+    player.add(makeQueuedSong('Next'));
+    await player.play();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dependencyMocks.execa).not.toHaveBeenCalled();
+    player.stop();
+  });
+
+  it('retains a verification rejection received after an unrelated successful resume', async () => {
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([]))});
+    player.add(makeQueuedSong('First'));
+    player.add(makeQueuedSong('Next'));
+    await player.play();
+    const pending = makeDeferred<void>();
+    const challenge = {stderr: 'ERROR: Sign in to confirm you’re not a bot.'};
+    dependencyMocks.execa.mockImplementationOnce(async () => {
+      await pending.promise;
+      throw challenge;
+    }).mockRejectedValueOnce(challenge);
+    await vi.advanceTimersByTimeAsync(60_000);
+    player.add(makeQueuedSong('Inserted'), {immediate: true});
+    const idle = () => getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'});
+    await expect(idle()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    await player.play({resume: true});
+    pending.resolve();
+    await expect(idle()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(4);
+    player.stop();
+  });
+
+  it('discards older verification results once an explicit YouTube retry succeeds', async () => {
+    const player = new Player({getEntryFor: vi.fn().mockResolvedValue(null)} as never, GUILD_ID);
+    player.voiceConnection = makeVoiceConnection() as never;
+    Object.assign(player, {createRemoteReadStream: vi.fn().mockResolvedValue(Readable.from([]))});
+    const next = makeQueuedSong('Next');
+    const inserted = makeQueuedSong('Inserted');
+    player.add(makeQueuedSong('First'));
+    player.add(next);
+    await player.play();
+    const challenge = {stderr: 'ERROR: Sign in to confirm you’re not a bot.'};
+    dependencyMocks.execa.mockRejectedValueOnce(challenge).mockRejectedValueOnce(challenge);
+    await vi.advanceTimersByTimeAsync(60_000);
+    player.add(inserted, {immediate: true});
+    await vi.advanceTimersByTimeAsync(1000);
+    const idle = () => getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'});
+    await expect(idle()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    await player.play({resume: true});
+    expect(player.getCurrent()).toBe(inserted);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(5);
+    await idle();
+    expect(player.getCurrent()).toBe(next);
+    expect(player.status).toBe(STATUS.PLAYING);
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(5);
+    player.stop();
+  });
+
+  it('updates the card when a resume skips unavailable media and the next entry fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const {getStream, player} = makeReadyPlayer();
+    const next = makeQueuedSong('Next');
+    player.add(makeQueuedSong('Original'));
+    player.add(next);
+    const render = vi.fn();
+    player.setPlayingMessageUpdater(async () => {
+      render(player.getCurrent(), player.playbackNotice);
+    });
+    getStream.mockRejectedValueOnce(new YouTubeVerificationError())
+      .mockRejectedValueOnce(new YtDlpMediaUnavailableError('private video'))
+      .mockRejectedValueOnce(new Error('temporary failure'));
+    await expect(player.play()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    await expect(player.play()).rejects.toThrow('temporary failure');
+    expect(render).toHaveBeenLastCalledWith(next, undefined);
+  });
+
+  it('retries a challenged loop at zero but keeps the previous position after a failed manual seek', async () => {
+    const {getStream, player} = makeReadyPlayer();
+    const song = makeQueuedSong('Loop');
+    player.add(song);
+    await player.play();
+    player.loopCurrentSong = true;
+    await vi.advanceTimersByTimeAsync(20_000);
+    getStream.mockRejectedValueOnce(new YouTubeVerificationError());
+    await expect(player.seek(0)).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getPosition()).toBe(20);
+    await player.play();
+    await vi.advanceTimersByTimeAsync(80_000);
+    getStream.mockRejectedValueOnce(new YouTubeVerificationError());
+    await expect(getPrivatePlayer(player).onAudioPlayerIdle({status: 'playing'}, {status: 'idle'}))
+      .rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(player.getPosition()).toBe(0);
+    await player.play();
+    expect(getStream).toHaveBeenLastCalledWith(song, {seek: 0, to: 100}, expect.anything());
+    player.stop();
   });
 
   it('restarts the same entry from zero when song loop is enabled', async () => {

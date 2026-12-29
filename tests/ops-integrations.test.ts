@@ -1215,7 +1215,7 @@ describe('OPS-11 yt-dlp extraction and ffmpeg handoff', () => {
       getStream(input: QueuedSong): Promise<Readable>;
     };
 
-    return {internals, next};
+    return {internals, next, player};
   };
 
   it('prefetches the next song near the end of the current one and reuses the URL', async () => {
@@ -1236,6 +1236,60 @@ describe('OPS-11 yt-dlp extraction and ffmpeg handoff', () => {
     expect(dependencyMocks.execa).toHaveBeenCalledOnce();
     expect(dependencyMocks.ffmpeg).toHaveBeenCalledWith('https://media.example/requested.webm');
     stream.destroy();
+  });
+
+  it('does not repeat a challenged prefetch when playback reaches the same track', async () => {
+    const {internals, next} = makePrefetchPlayer();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: [youtube] nextvideo01: Sign in to confirm you’re not a bot.'});
+    internals.positionInSeconds = 3_600 - 10;
+    internals.prefetchNextSongIfDue();
+
+    await expect(internals.getStream(next)).rejects.toThrow('YouTube requires verification');
+    expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+    expect(dependencyMocks.ffmpeg).not.toHaveBeenCalled();
+  });
+
+  it('remembers a challenged track across a temporary queue reorder', async () => {
+    const {internals, next, player} = makePrefetchPlayer();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    internals.positionInSeconds = 3_600 - 10;
+    internals.prefetchNextSongIfDue();
+    await flushAsyncWork();
+    player.add({...makeUncachedYouTubeSong('Inserted'), url: 'inserted001'}, {immediate: true});
+    internals.prefetchNextSongIfDue();
+    await flushAsyncWork();
+    player.removeFromQueue(1, 1);
+    expect(player.getQueue()[0]).toBe(next);
+    internals.prefetchNextSongIfDue();
+    await expect(internals.getStream(next)).rejects.toThrow('YouTube requires verification');
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares challenged preparation across chapters without mixing up their queue entries', async () => {
+    const {internals, next, player} = makePrefetchPlayer();
+    dependencyMocks.execa.mockRejectedValueOnce({stderr: 'ERROR: Sign in to confirm you’re not a bot.'});
+    internals.positionInSeconds = 3_600 - 5;
+    internals.prefetchNextSongIfDue();
+    const chapter = {...next, title: 'Other chapter', offset: 120};
+    player.add(chapter, {immediate: true});
+    internals.prefetchNextSongIfDue();
+    await expect(internals.getStream(chapter)).rejects.toThrow('YouTube requires verification');
+    expect(dependencyMocks.execa).toHaveBeenCalledOnce();
+    expect(player.getQueue()).toEqual([chapter, next]);
+  });
+
+  it('renews an expired preparation before the song starts', async () => {
+    vi.useFakeTimers({toFake: ['Date']});
+    const {internals, next} = makePrefetchPlayer();
+    internals.positionInSeconds = 3_600 - 10;
+    internals.prefetchNextSongIfDue();
+    await flushAsyncWork();
+    vi.setSystemTime(Date.now() + (11 * 60 * 1000));
+    internals.prefetchNextSongIfDue();
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
+    const stream = await internals.getStream(next);
+    stream.destroy();
+    expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
   });
 
   it('extracts again when the prefetch failed', async () => {

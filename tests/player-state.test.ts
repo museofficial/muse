@@ -42,7 +42,7 @@ vi.mock('../src/utils/build-embed.js', () => ({
 
 import Player, {MediaSource, QueuedSong, SongMetadata, STATUS} from '../src/services/player.js';
 import getProgressBar from '../src/utils/get-progress-bar.js';
-import {YtDlpMediaUnavailableError} from '../src/utils/yt-dlp.js';
+import {YouTubeVerificationError, YtDlpMediaUnavailableError} from '../src/utils/yt-dlp.js';
 
 const GUILD_ID = 'guild-id';
 
@@ -998,6 +998,32 @@ describe('Player voice ducking', () => {
 });
 
 describe('Player age-restricted fallback preservation', () => {
+  it('refreshes the original entry after a challenged replacement and clears the notice on a different failure', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const resolver = vi.fn().mockResolvedValue(makeSong('Replacement', {url: 'fallback-id'}));
+    const {getStream, player} = makeReadyPlayer(resolver);
+    const original = makeSong('Original', {url: 'original-id'});
+    player.add(original);
+    const render = vi.fn();
+    player.setPlayingMessageUpdater(async () => {
+      render(player.getCurrent(), player.playbackNotice);
+    });
+    getStream
+      .mockRejectedValueOnce(new YtDlpMediaUnavailableError('restricted', 'age-restricted'))
+      .mockRejectedValueOnce(new YouTubeVerificationError())
+      .mockRejectedValueOnce(new YtDlpMediaUnavailableError('restricted', 'age-restricted'))
+      .mockRejectedValueOnce(new YouTubeVerificationError())
+      .mockRejectedValueOnce(new Error('connection lost'));
+
+    await expect(player.play()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(render).toHaveBeenLastCalledWith(original, expect.stringContaining('YouTube requires verification'));
+    render.mockClear();
+    await expect(player.play()).rejects.toBeInstanceOf(YouTubeVerificationError);
+    expect(render).toHaveBeenLastCalledWith(original, expect.stringContaining('YouTube requires verification'));
+    await expect(player.play()).rejects.toThrow('connection lost');
+    expect(render).toHaveBeenLastCalledWith(original, undefined);
+  });
+
   it('still replaces an age-restricted entry with its audio fallback', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const fallback = makeSong('Fallback audio', {url: 'fallback-id'});
