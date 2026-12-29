@@ -1,3 +1,4 @@
+import {performance} from 'node:perf_hooks';
 import {ChannelType, MessageFlags, PermissionFlagsBits, type ButtonInteraction, type Client, type GuildTextBasedChannel, type Message} from 'discord.js';
 import {inject, injectable} from 'inversify';
 import {Routes} from 'discord-api-types/v10';
@@ -240,6 +241,7 @@ export default class SessionPlayer {
   }
 
   public async handleButton(interaction: ButtonInteraction): Promise<void> {
+    const requestedAt = performance.now();
     if (!interaction.customId.startsWith(SESSION_BUTTON_PREFIX)) {
       return;
     }
@@ -256,7 +258,7 @@ export default class SessionPlayer {
         throw result.error;
       }
 
-      await this.handleAcknowledgedButton(interaction);
+      await this.handleAcknowledgedButton(interaction, requestedAt);
     };
 
     const action = interaction.customId.slice(SESSION_BUTTON_PREFIX.length).split(':')[1];
@@ -267,7 +269,7 @@ export default class SessionPlayer {
     }
   }
 
-  private async handleAcknowledgedButton(interaction: ButtonInteraction): Promise<void> {
+  private async handleAcknowledgedButton(interaction: ButtonInteraction, requestedAt: number): Promise<void> {
     const parts = interaction.customId.slice(SESSION_BUTTON_PREFIX.length).split(':');
     const [sessionId, action, rawPage] = parts;
     const page = Number(rawPage);
@@ -320,10 +322,10 @@ export default class SessionPlayer {
       return;
     }
 
-    await this.handleTransportButton(interaction, session, action);
+    await this.handleTransportButton(interaction, session, action, requestedAt);
   }
 
-  private async handleTransportButton(interaction: ButtonInteraction, session: ListeningSessionRecord, action: string): Promise<void> {
+  private async handleTransportButton(interaction: ButtonInteraction, session: ListeningSessionRecord, action: string, requestedAt: number): Promise<void> {
     const {guild} = interaction;
     const active = this.currentPlayer(session);
     if (!guild || !active || !session.messageId || !session.channelId) {
@@ -366,7 +368,7 @@ export default class SessionPlayer {
       return;
     }
 
-    await this.applyAction(active, action);
+    await this.applyAction(active, action, requestedAt);
     active.refreshPlayingMessage();
     await active.listeningSession?.flush();
     // The shared card shows the result. Keep failures private, but leave no
@@ -542,7 +544,7 @@ export default class SessionPlayer {
     }
   }
 
-  private async applyAction(player: Player, action: string): Promise<void> {
+  private async applyAction(player: Player, action: string, requestedAt: number): Promise<void> {
     if (action === 'previous' && player.canGoBack()) {
       await player.back();
     } else if (action === 'next' && player.canGoForward(1)) {
@@ -550,7 +552,7 @@ export default class SessionPlayer {
     } else if (action === 'pause' && player.status === STATUS.PLAYING) {
       player.pause();
     } else if (action === 'resume' && player.status === STATUS.PAUSED && player.getCurrent()) {
-      await player.play();
+      await player.play({resume: true, requestedAt});
     } else if (action === 'stop') {
       player.stop();
     } else if (action === 'shuffle') {

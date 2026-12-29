@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.3] - 2026-12-28
+
+- Stop repeating rejected YouTube requests during voice connection and next-track preparation. Show a short verification notice instead of extractor instructions.
+- Keep the next track paused at the beginning if YouTube asks for verification between songs. Use `/resume` once access returns.
 - Set `BOT_DEAFEN=true` and restart Muse to join voice channels deafened on all servers. Muse skips automatic volume reduction and keeps each server's settings.
 
 ## [2.12.2] - 2026-11-28
@@ -458,7 +462,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial release
 
-[unreleased]: https://github.com/museofficial/muse/compare/v2.12.0...HEAD
+[unreleased]: https://github.com/museofficial/muse/compare/v2.12.3...HEAD
+[2.12.3]: https://github.com/museofficial/muse/compare/v2.12.2...v2.12.3
 [2.12.2]: https://github.com/museofficial/muse/compare/v2.12.1...v2.12.2
 [2.12.1]: https://github.com/museofficial/muse/compare/v2.12.0...v2.12.1
 [2.12.0]: https://github.com/museofficial/muse/compare/v2.11.8...v2.12.0

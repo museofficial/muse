@@ -1,3 +1,4 @@
+import {performance} from 'node:perf_hooks';
 import {SlashCommandBuilder} from '@discordjs/builders';
 import {inject, injectable} from 'inversify';
 import Command from './index.js';
@@ -24,6 +25,7 @@ export default class implements Command {
   }
 
   public async execute(interaction: ChatInputCommandInteraction): Promise<void> {
+    const requestedAt = performance.now();
     const player = this.playerManager.get(interaction.guild!.id);
     const [targetVoiceChannel] = getMemberVoiceChannel(interaction.member as GuildMember) ?? getMostPopularVoiceChannel(interaction.guild!);
     if (player.status === STATUS.PLAYING) {
@@ -42,7 +44,7 @@ export default class implements Command {
       await player.connect(targetVoiceChannel);
     }
 
-    await player.play();
+    await player.play({resume: true, requestedAt});
     if (!player.getCurrent()) {
       throw new Error('no playable songs found');
     }

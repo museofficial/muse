@@ -128,6 +128,9 @@ export const buildQueueEmbed = (player: Player, page: number, pageSize: number):
   let description = `**${getSongTitle(currentlyPlaying)}**\n`;
   description += `Requested by: <@${requestedBy}>\n\n`;
   description += `${getPlayerUI(player)}\n\n`;
+  if (player.playbackNotice) {
+    description += `${player.playbackNotice}\n\n`;
+  }
 
   if (player.getQueue().length > 0) {
     description += '**Up next:**\n';
