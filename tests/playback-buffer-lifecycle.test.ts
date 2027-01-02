@@ -33,6 +33,7 @@ const makeFfmpeg = () => {
   const handlers = new Map<string, (...args: unknown[]) => void>();
   const command = {
     inputOptions: () => command,
+    outputOptions: () => command,
     noVideo: () => command,
     audioCodec: () => command,
     outputFormat: () => command,
