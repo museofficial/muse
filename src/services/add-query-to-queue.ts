@@ -219,12 +219,14 @@ export default class AddQueryToQueue {
         return song;
       }
 
-      if (!e.message.includes('404')) {
+      const status = 'status' in e && typeof e.status === 'number' ? e.status : undefined;
+
+      if (status !== 404 && !e.message.includes('404')) {
         // Don't log 404 response, it just means that there are no segments for given video
         console.warn(`Could not fetch skip segments for "${song.url}" :`, e);
       }
 
-      if (e.message.includes('504')) {
+      if (status === 504 || e.message.includes('504')) {
         // Stop fetching SponsorBlock data when servers are down
         this.sponsorBlockDisabledUntil = new Date(new Date().getTime() + (this.sponsorBlockTimeoutDelay * 60_000));
       }
