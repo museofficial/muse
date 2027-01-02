@@ -1082,6 +1082,7 @@ export default class {
     const isCurrent = () => !playback || this.playbackAttempts.owns(playback);
     let ffmpegInput: string | null;
     const ffmpegInputOptions: string[] = [];
+    const ffmpegOutputOptions: string[] = [];
     let shouldCacheVideo = false;
 
     const cacheKey = this.getAudioCacheKey(song, options.to);
@@ -1131,13 +1132,17 @@ export default class {
     }
 
     if (options.to) {
-      ffmpegInputOptions.push('-to', options.to.toString());
+      const outputDuration = options.seek ? options.to - options.seek : options.to;
+      if (outputDuration > 0) {
+        ffmpegOutputOptions.push('-t', outputDuration.toString());
+      }
     }
 
     const readStreamOptions = {
       url: ffmpegInput,
       cacheKey,
       ffmpegInputOptions,
+      ffmpegOutputOptions,
       cache: shouldCacheVideo,
     };
 
@@ -1644,7 +1649,7 @@ export default class {
   }
 
   private async createRemoteReadStream(
-    options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; cache?: boolean},
+    options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; ffmpegOutputOptions?: string[]; cache?: boolean},
     isCurrent: () => boolean,
   ): Promise<Readable | null> {
     for (const delayMs of MEDIA_FORBIDDEN_RETRY_DELAYS_MS) {
@@ -1675,7 +1680,7 @@ export default class {
     return isCurrent() ? this.createReadStream(options) : null;
   }
 
-  private async createReadStream(options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; cache?: boolean}): Promise<Readable> {
+  private async createReadStream(options: {url: string; cacheKey: string; ffmpegInputOptions?: string[]; ffmpegOutputOptions?: string[]; cache?: boolean}): Promise<Readable> {
     return new Promise((resolve, reject) => {
       const capacitor = new WriteStream();
       const startupProbeStream = capacitor.createReadStream();
@@ -1798,6 +1803,7 @@ export default class {
 
       const stream = ffmpeg(options.url)
         .inputOptions(options?.ffmpegInputOptions ?? ['-re'])
+        .outputOptions(options?.ffmpegOutputOptions ?? [])
         .noVideo()
         .audioCodec('libopus')
         .outputFormat('webm')

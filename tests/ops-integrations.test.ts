@@ -165,6 +165,7 @@ const makeFfmpegCommand = ({deferProcessResult = false, emptyOutput = false, han
   const command = {
     audioCodec: vi.fn(() => command),
     inputOptions: vi.fn(() => command),
+    outputOptions: vi.fn(() => command),
     kill: vi.fn(),
     noVideo: vi.fn(() => command),
     on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
@@ -2290,6 +2291,6 @@ describe('bounded media cache identity', () => {
     expect(dependencyMocks.execa).toHaveBeenCalledTimes(2);
     entries.set(fileCache.getEntryFor.mock.calls[1][0], {path: '/cache/complete.webm', generation: 'full'});
     (await getStream({...song, length: 180}, {seek: 60, to: 180})).destroy();
-    expect(createReadStream).toHaveBeenLastCalledWith(expect.objectContaining({url: '/cache/complete.webm', ffmpegInputOptions: ['-ss', '60', '-to', '180']}));
+    expect(createReadStream).toHaveBeenLastCalledWith(expect.objectContaining({url: '/cache/complete.webm', ffmpegInputOptions: ['-ss', '60'], ffmpegOutputOptions: ['-t', '120']}));
   });
 });

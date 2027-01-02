@@ -1458,7 +1458,8 @@ describe('initial audio preparation', () => {
     expect(createReadStream).toHaveBeenCalledWith(expect.objectContaining({
       url: '/cached/chapter.webm',
       cacheKey: JSON.stringify(['audio-v2', song.source, song.url, 90]),
-      ffmpegInputOptions: ['-ss', '30', '-to', '90'],
+      ffmpegInputOptions: ['-ss', '30'],
+      ffmpegOutputOptions: ['-t', '60'],
     }));
     player.stop();
   });
