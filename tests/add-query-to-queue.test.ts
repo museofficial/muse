@@ -723,6 +723,33 @@ describe('AddQueryToQueue SponsorBlock trimming', () => {
     expect(getSegments).toHaveBeenCalledTimes(1);
     warning.mockRestore();
   });
+
+  it('does not warn when SponsorBlock rejects with status 404 without 404 in message', async () => {
+    const player = {};
+    const {service} = makeService({player});
+    const notFound = Object.assign(new Error('[SponsorBlock] Not Found'), {name: 'ResponseError', status: 404});
+    setSponsorBlock(service, vi.fn().mockRejectedValue(notFound));
+    const song = makeSong('No segments');
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await expect(skipNonMusicSegments(service, song)).resolves.toBe(song);
+    expect(warning).not.toHaveBeenCalled();
+    warning.mockRestore();
+  });
+
+  it('backs off when SponsorBlock rejects with status 504 without 504 in message', async () => {
+    const player = {};
+    const {service} = makeService({player});
+    const timeout = Object.assign(new Error('[SponsorBlock] Gateway Timeout'), {name: 'ResponseError', status: 504});
+    const getSegments = vi.fn().mockRejectedValue(timeout);
+    setSponsorBlock(service, getSegments);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await skipNonMusicSegments(service, makeSong('First 504'));
+    await skipNonMusicSegments(service, makeSong('During backoff'));
+    expect(getSegments).toHaveBeenCalledTimes(1);
+    warning.mockRestore();
+  });
 });
 
 
